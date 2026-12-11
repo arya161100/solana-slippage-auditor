@@ -1,0 +1,98 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Solana Slippage Auditor</title>
+<style>
+  body { font-family: system-ui, sans-serif; margin: 2rem auto; max-width: 1100px; padding: 0 1rem; color: #111; }
+  h1 { font-size: 1.5rem; margin-bottom: .25rem; }
+  .sub { color: #555; margin-top: 0; }
+  form { display: flex; gap: .5rem; flex-wrap: wrap; margin: 1rem 0; }
+  input { flex: 1 1 420px; padding: .6rem; font-family: monospace; }
+  select, button { padding: .6rem 1rem; }
+  .cards { display: flex; gap: 1rem; flex-wrap: wrap; margin: 1rem 0; }
+  .card { border: 1px solid #ddd; border-radius: 8px; padding: .8rem 1rem; min-width: 170px; }
+  .card b { display: block; font-size: 1.25rem; }
+  .card span { color: #555; font-size: .85rem; }
+  table { border-collapse: collapse; width: 100%; font-size: .9rem; }
+  th, td { border-bottom: 1px solid #e5e5e5; padding: .4rem .5rem; text-align: right; white-space: nowrap; }
+  th:first-child, td:first-child, th:nth-child(2), td:nth-child(2), th:nth-child(3), td:nth-child(3), th:nth-child(4), td:nth-child(4) { text-align: left; }
+  .bad { color: #b00020; } .good { color: #0a7d2c; } .muted { color: #777; }
+  footer { color: #555; font-size: .85rem; margin-top: 1.5rem; }
+  .scroll { overflow-x: auto; }
+</style>
+</head>
+<body>
+<h1>Solana Slippage Auditor</h1>
+<p class="sub">What did this wallet's swaps really cost vs the market price at the time? Fill vs the pool's 1-minute arrival price, per swap, in dollars.</p>
+<form id="f">
+  <input id="wallet" placeholder="Solana wallet address" required pattern="[1-9A-HJ-NP-Za-km-z]{32,44}">
+  <select id="limit"><option>10</option><option selected>20</option></select>
+  <button id="go">Audit swaps</button>
+</form>
+<p id="status" class="muted"></p>
+<div class="cards" id="cards"></div>
+<div class="scroll"><table id="tbl" hidden>
+  <thead><tr><th>Time (UTC)</th><th>Side</th><th>Token</th><th>DEX</th><th>Volume</th><th>Fill</th><th>Market</th><th>Gap %</th><th>Cost</th><th>Source</th></tr></thead>
+  <tbody></tbody>
+</table></div>
+<footer>
+  <p>Market = close of the pool's 1-minute OHLCV candle immediately before the trade minute (arrival-price proxy; the trade-minute candle is set by the trade itself). Cost is signed: positive = worse than market, negative = favorable. The gap bundles pool fee + price impact + drift since the previous minute close — an execution-cost estimate vs the same pool's arrival price, not vs a global best price. Rows sourced <code>implied-counter</code> had no usable OHLCV and are excluded from totals.</p>
+  <p>Data by Coingecko API</p>
+</footer>
+<script>
+const $ = (id) => document.getElementById(id);
+const short = (s) => s && s.length > 10 ? s.slice(0, 4) + "…" + s.slice(-4) : s;
+const usd = (v) => v == null ? "—" : (v < 0 ? "-$" : "$") + Math.abs(v).toFixed(2);
+const price = (v) => v == null ? "—" : v >= 1 ? v.toFixed(4) : v.toPrecision(4);
+function cell(text, cls) { const td = document.createElement("td"); td.textContent = text; if (cls) td.className = cls; return td; }
+function card(value, label) {
+  const d = document.createElement("div"); d.className = "card";
+  const b = document.createElement("b"); b.textContent = value;
+  const s = document.createElement("span"); s.textContent = label;
+  d.append(b, s); return d;
+}
+$("f").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  $("go").disabled = true;
+  $("status").textContent = "Auditing… the Coingecko API answers slowly; this can take 1–2 minutes.";
+  $("cards").replaceChildren(); $("tbl").hidden = true;
+  try {
+    const q = new URLSearchParams({ wallet: $("wallet").value.trim(), limit: $("limit").value });
+    const r = await fetch("/api/audit?" + q);
+    const data = await r.json();
+    if (!r.ok) throw new Error(data.error || ("HTTP " + r.status));
+    const s = data.summary;
+    $("cards").append(
+      card(usd(s.net_cost_usd), "net execution cost (" + s.cost_bps_of_volume + " bps of volume)"),
+      card(usd(s.total_volume_usd), "measured volume, " + s.swaps_measured + "/" + s.swaps_returned + " swaps"),
+      card(usd(s.gross_adverse_cost_usd), "gross adverse fills"),
+      card(usd(s.favorable_usd), "favorable fills"),
+      card(s.avg_adverse_pct + "%", "avg adverse gap per swap"),
+    );
+    const tbody = $("tbl").querySelector("tbody");
+    tbody.replaceChildren(...data.rows.map((r) => {
+      const tr = document.createElement("tr");
+      tr.append(
+        cell(r.timestamp.replace("T", " ").slice(0, 19)),
+        cell(r.side), cell(short(r.token)), cell(r.dex || "—"),
+        cell(usd(r.amountUsd)), cell(price(r.fillPrice)), cell(price(r.marketPrice)),
+        cell(r.gapPct == null ? "—" : (r.gapPct >= 0 ? "+" : "") + r.gapPct.toFixed(3)),
+        cell(usd(r.costUsd), r.costUsd == null ? "muted" : r.costUsd > 0 ? "bad" : "good"),
+        cell(r.source + (r.anomalous ? " (anomalous)" : ""), "muted"),
+      );
+      tr.title = "tx " + r.tx + (r.note ? " — " + r.note : "");
+      return tr;
+    }));
+    $("tbl").hidden = false;
+    $("status").textContent = "Wallet " + data.wallet + " · mode " + data.mode + " · Data by Coingecko API";
+  } catch (err) {
+    $("status").textContent = "Error: " + err.message;
+  } finally {
+    $("go").disabled = false;
+  }
+});
+</script>
+</body>
+</html>
