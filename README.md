@@ -1,5 +1,8 @@
 # Solana Slippage Auditor
 
+
+**Live demo:** https://slippage-auditor-production.up.railway.app
+
 **What did a wallet's swaps really cost?** Paste any Solana wallet and get a
 per-swap audit: the effective price the wallet actually got (fill) vs the
 market price at that moment, the gap in %, and the signed dollar cost —
